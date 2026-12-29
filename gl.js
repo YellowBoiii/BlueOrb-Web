@@ -1,6 +1,6 @@
 // The browser's GPU: runs the lists of work the emulator writes (raster/webgl.rs has the same numbers).
 // Images hold rows bottom first, so WebGL's window coordinates are the console's.
-const IMAGE = 1, FREE = 2, UPLOAD = 3, PROGRAM = 4, DRAW = 5, CLEAR = 6, TRANSFER = 7, COPY_DEPTH = 8, COPY = 9, READ = 10, PRESENT = 11, TABLES = 12;
+const IMAGE = 1, FREE = 2, UPLOAD = 3, PROGRAM = 4, DRAW = 5, CLEAR = 6, TRANSFER = 7, COPY_DEPTH = 8, COPY = 9, READ = 10, PRESENT = 11, TABLES = 12, SKIP = 13;
 const CONSTANTS = 30, UNIFORM_SIZE = 1632, VERTEX_SIZE = 96, TABLE_ROWS = 30;
 const NAMES = ['SOURCE', 'OPERAND', 'COMBINER', 'SCALE'].flatMap((name) => [0, 1, 2, 3, 4, 5].map((i) => name + i))
   .concat('UPDATE', 'TEXTURE_CONFIG', 'LIGHTING', 'ALPHA_TEST', 'DEPTH_MODE', 'DYNAMIC');
@@ -120,7 +120,7 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
   const screens = canvases.map((shown) => shown.getContext('bitmaprenderer', { alpha: false }));
   const parallel = gl.getExtension('KHR_parallel_shader_compile');
   const COMPLETE = 0x91B1;
-  const counts = { runs: 0, draws: 0, reads: 0, uploads: 0, transfers: 0, programs: 0, waiting: 0, words: 0, readTime: 0 };
+  const counts = { runs: 0, draws: 0, reads: 0, uploads: 0, transfers: 0, programs: 0, waiting: 0, words: 0, readTime: 0, repeats: 0, pictures: 0, skipped: 0 };
   canvas.addEventListener('webglcontextlost', () => { counts.lost = true; });
 
   // programs
@@ -131,7 +131,7 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
     gl.attachShader(program, vertex);
     gl.attachShader(program, own);
     gl.linkProgram(program);
-    return { program, own, ready: false };
+    return { program, own, ready: false, made: counts.runs };
   };
   let current = null;
   const use = (program) => { if (current !== program) { gl.useProgram(program); current = program; } };
@@ -152,13 +152,20 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
     ['texture0', 'texture1', 'texture2', 'tables'].forEach((name, unit) => gl.uniform1i(made.at[name], unit));
   };
   const programs = new Map();
+  let forced = 0;
   // the program for a draw, or the one for any draw while its own compiles
   const pick = (id, fallback) => {
     const own = programs.get(id);
     if (own.ready) return own.program;
-    if (parallel && own.checked !== counts.runs) {
+    if (own.checked !== counts.runs) {
       own.checked = counts.runs;
-      if (gl.getProgramParameter(own.program, COMPLETE)) { finish(own); return own.program; }
+      // where the browser can't say it's done, it had some time, and asking for one waits for it: one at a time then
+      const old = counts.runs - own.made > (parallel ? 600 : 20) && counts.runs - forced > 3;
+      if (old || (parallel && gl.getProgramParameter(own.program, COMPLETE))) {
+        if (old) forced = counts.runs;
+        finish(own);
+        return own.program;
+      }
     }
     const other = programs.get(fallback);
     if (!other.ready) finish(other);
@@ -184,7 +191,7 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    return { id, texture, kind, width, height, times };
+    return { id, texture, kind, width, height, levels, times, scaled: false, version: 0 };
   };
   let own = 0;
   const scratches = new Map();
@@ -206,6 +213,18 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
       if (depth) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.TEXTURE_2D, depth.texture, 0);
     }
     return framebuffer;
+  };
+  // an image's texture and the framebuffers made with it
+  const drop = (image) => {
+    for (const [key, framebuffer] of framebuffers) {
+      if (framebuffer.images.includes(image)) {
+        if (drawing === framebuffer) target(null);
+        gl.deleteFramebuffer(framebuffer);
+        framebuffers.delete(key);
+      }
+    }
+    for (let n = 0; n < 4; n++) if (units[n] === image.texture) bind(n, null);
+    gl.deleteTexture(image.texture);
   };
   const alone = (image) => (image.kind ? onto(null, image) : onto(image, null));
   let drawing; // what draws go into
@@ -303,10 +322,23 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
     counts.readTime += performance.now() - started;
   };
 
+  // what each screen shows: a picture that did not change is not drawn and handed over again
+  const shown = [null, null];
   const show = (which) => {
     const bitmap = canvas.transferToImageBitmap();
     screens[which].transferFromImageBitmap(bitmap);
   };
+
+  // Pictures the emulator leaves out because the page is late (raster/webgl.rs says which): nothing is drawn in the
+  // buffer both screens come from, what's handed over is stale, and the screens keep what they show.
+  const BEHIND = 60, KEEP_DRAWING = 180;
+  let skip = false, wholeUntil = 0;
+  // the GPU has work left from a while ago, more would pile up seconds of it until everything stands still
+  const behind = () => fence !== null && performance.now() - fenced > BEHIND
+    && gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED;
+  // the game keeps pictures for itself (behind a menu, before a battle), those have to be there
+  const wanted = (image) => { if (image.screens) wholeUntil = counts.runs + KEEP_DRAWING; };
+  const mustDraw = () => counts.runs < wholeUntil;
 
   function run(lists) {
     const buffer = memory.buffer, at = new Uint32Array(buffer, lists >>> 0, 10);
@@ -326,9 +358,11 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
     for (let i = 0; i < words.length;) {
       switch (words[i++]) {
         case DRAW: {
+          if (skip && images.get(words[i + 2]).screens) { i += 26; break; }
           const program = pick(words[i], words[i + 1]);
           use(program);
           const color = images.get(words[i + 2]), depth = words[i + 3] ? images.get(words[i + 3]) : null, s = color.times;
+          color.version++;
           target(onto(color, depth));
           attributes(layout);
           viewport(0, words[i + 4] * s, words[i + 5] * s, words[i + 6] * s);
@@ -374,6 +408,7 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
         }
         case UPLOAD: {
           const image = images.get(words[i]), level = words[i + 1], width = words[i + 2], height = words[i + 3], from = bytes + words[i + 4];
+          image.version++;
           const into = image.times > 1 ? scratch(image.kind, width, height) : image;
           bind(0, into.texture);
           activate(0);
@@ -389,6 +424,8 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
         }
         case CLEAR: {
           const image = images.get(words[i]), s = image.times;
+          if (skip && image.screens) { i += 5; break; }
+          image.version++;
           plain();
           target(alone(image));
           if (words[i + 2] !== image.height) {
@@ -408,6 +445,12 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
         }
         case TRANSFER: {
           const from = images.get(words[i]), to = images.get(words[i + 1]), s = to.times;
+          if (words[i + 2] === 240 && (words[i + 3] === 400 || words[i + 3] === 320)) {
+            from.screens = true;
+            to.stale = skip;
+            if (skip) { i += 13; break; }
+          }
+          to.version++;
           const [width, height, input, output, blockX, blockY, flip, format, format2, row, blurred] = words.subarray(i + 2, i + 13);
           const is = transfers();
           source(from);
@@ -428,6 +471,7 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
         }
         case COPY_DEPTH: {
           const from = images.get(words[i]), to = images.get(words[i + 1]), s = to.times;
+          to.version++;
           const is = depths();
           source(from);
           gl.uniform1i(is.as_texture, 1);
@@ -441,6 +485,8 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
         }
         case COPY: {
           const from = images.get(words[i]), to = images.get(words[i + 5]), a = from.times, b = to.times;
+          wanted(from);
+          to.version++;
           const [x, y, w, h] = words.subarray(i + 1, i + 5), x2 = words[i + 6], y2 = words[i + 7];
           let box = [x * a, y * a, (x + w) * a, (y + h) * a], source = from;
           if (from === to) {
@@ -453,11 +499,19 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
           break;
         }
         case READ:
+          wanted(images.get(words[i]));
           read(images.get(words[i]), words[i + 2]);
           i += 3;
           break;
         case PRESENT: {
-          const which = words[i], image = images.get(words[i + 1]), s = image.times;
+          const which = words[i], image = images.get(words[i + 1]), s = image.times, last = shown[which];
+          if ((image.stale && last) || (last && last.image === image && last.version === image.version && last.first === words[i + 2] && last.times === s)) {
+            counts.repeats++;
+            i += 4;
+            break;
+          }
+          mark();
+          shown[which] = { image, version: image.version, first: words[i + 2], times: s };
           const is = showing();
           source(image);
           gl.uniform1i(is.first, (signed[i + 2] + 1) * s - 1);
@@ -482,22 +536,22 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
           i += 2;
           break;
         }
-        case IMAGE:
-          images.set(words[i], make(words[i + 1], words[i + 2], words[i + 3], words[i + 4], words[i + 5] ? scale : 1, words[i]));
+        case SKIP:
+          skip = words[i++] !== 0;
+          counts.pictures++;
+          if (skip) counts.skipped++;
+          break;
+        case IMAGE: {
+          const image = make(words[i + 1], words[i + 2], words[i + 3], words[i + 4], words[i + 5] ? scale : 1, words[i]);
+          image.scaled = words[i + 5] !== 0;
+          images.set(words[i], image);
           i += 6;
           break;
+        }
         case FREE: {
-          const image = images.get(words[i++]);
-          for (const [key, framebuffer] of framebuffers) {
-            if (framebuffer.images.includes(image)) {
-              if (drawing === framebuffer) target(null);
-              gl.deleteFramebuffer(framebuffer);
-              framebuffers.delete(key);
-            }
-          }
-          for (let n = 0; n < 4; n++) if (units[n] === image.texture) bind(n, null);
-          gl.deleteTexture(image.texture);
-          images.delete(image.id);
+          const id = words[i++];
+          drop(images.get(id));
+          images.delete(id);
           break;
         }
         case PROGRAM: {
@@ -514,8 +568,51 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
     }
   }
 
+  // draws at another multiple of the console's resolution from now on, with what is drawn so far kept
+  function resize(times) {
+    if (times === scale) return;
+    scale = times;
+    canvas.width = 400 * scale;
+    canvas.height = 240 * scale;
+    gl.depthMask(true); gl.stencilMask(255); state.writes = state.stencils = null;
+    for (const [id, old] of images) {
+      if (!old.scaled) continue;
+      const image = make(old.kind, old.width, old.height, old.levels, scale, --own);
+      blit(old, [0, 0, old.width * old.times, old.height * old.times], image, [0, 0, old.width * scale, old.height * scale], everything(old.kind));
+      drop(old);
+      image.scaled = true;
+      image.screens = old.screens;
+      image.stale = old.stale;
+      images.set(id, image);
+    }
+    for (const [key, old] of scratches) { drop(old); scratches.delete(key); }
+    shown.forEach((last) => { if (last) last.version = -1; });
+  }
+
+  let fence = null, fenced = 0, drawn = 0;
+  // a few times a second, right before a picture goes up, which sends it along
+  const mark = () => {
+    const now = performance.now();
+    if (fence || counts.draws === drawn || now - fenced < 100) return;
+    fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    fenced = now;
+    drawn = counts.draws;
+  };
+  // how long the GPU takes to get done with a frame's work, in milliseconds, none while it isn't done yet
+  function lag() {
+    let took = null;
+    const now = performance.now();
+    if (fence && gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED) {
+      gl.deleteSync(fence);
+      fence = null;
+      took = now - fenced;
+    }
+    return took ?? (fence && now - fenced > 200 ? now - fenced : null);
+  }
+
   // shows a picture the emulator drew itself, RGBA rows top first
   function picture(which, pixels) {
+    shown[which] = null;
     const width = which ? 320 : 400, image = scratch(0, width, 240), is = pictures();
     source(image);
     activate(0);
@@ -528,5 +625,5 @@ export function renderer({ memory, fragment, canvases, scale = 1 }) {
 
   const info = gl.getExtension('WEBGL_debug_renderer_info');
   const name = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
-  return { run, picture, counts, name, error: () => gl.getError() };
+  return { run, picture, resize, lag, behind, mustDraw, scale: () => scale, counts, name, error: () => gl.getError() };
 }

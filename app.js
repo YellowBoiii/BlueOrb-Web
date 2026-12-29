@@ -68,7 +68,7 @@ function missing() {
 function explain(error) {
   if (/encrypt/i.test(error)) return 'Cette copie du jeu est chiffrée. Il faut un fichier déchiffré (« decrypted »), comme pour BlueOrb sur PC.';
   if (/unrecognized ROM|bad magic|no executable|past end|BLZ|RomFS|too small/i.test(error)) return `Ce fichier n'est pas un jeu 3DS lisible, ou il est abîmé. (${error})`;
-  if (/memory|mémoire|RangeError/i.test(error)) return `Il n'y a pas assez de mémoire libre. Fermez les autres applications et onglets, puis rouvrez BlueOrb. Mettez aussi la netteté sur ×1 dans les réglages. (${error})`;
+  if (/memory|mémoire|RangeError/i.test(error)) return `Il n'y a pas assez de mémoire libre. Fermez les autres applications et onglets, puis rouvrez BlueOrb. Choisissez aussi la qualité « Performance » dans les réglages. (${error})`;
   return error;
 }
 
@@ -136,27 +136,43 @@ async function play(file) {
   navigator.storage?.persist?.().catch(() => {});
   const canvases = [$('top'), $('bottom')].map((canvas) => canvas.transferControlToOffscreen());
   const cores = navigator.hardwareConcurrency || 4;
-  const small = matchMedia('(pointer: coarse)').matches;
-  const scale = Number(settings.scale) || Math.max(1, Math.min(small ? 2 : 3, Math.round(scaleShown * devicePixelRatio)));
   control[S.PAUSED] = 0;
   worker = new Worker('./emu.js', { type: 'module' });
   const mine = worker;
   worker.onmessage = ({ data }) => { if (worker === mine) hear(data); };
   worker.onerror = (event) => fail(event.message || 'Le jeu ne démarre pas.');
   worker.postMessage({
-    kind: 'start', rom: file, canvases, control, scale, language: Number(settings.language), name: 'BlueOrb',
-    consoleId: localStorage.getItem('blueorb-id'), threads: Math.max(1, Math.min(4, cores - 2)), skin: settings.skin,
+    kind: 'start', rom: file, canvases, control, scale: sharpness(), adapt: !Number(settings.scale), language: Number(settings.language), name: 'BlueOrb',
+    consoleId: localStorage.getItem('blueorb-id'), threads: Math.max(2, Math.min(4, cores - 2)), skin: settings.skin,
     counters: sound.counters, samples: sound.samples,
   }, canvases);
   document.title = 'BlueOrb';
   stayAwake();
 }
 
+// how many times the console's resolution is drawn: as asked, or what fits the screen and this device was seen to follow
+function sharpness() {
+  const fits = Math.min(matchMedia('(pointer: coarse)').matches ? 2 : 3, Math.round(scaleShown * devicePixelRatio), Number(localStorage.getItem('blueorb-sharp')) || 3);
+  return Number(settings.scale) || Math.max(1, fits);
+}
+
+let noticeTime = 0;
+function notice(message) {
+  say('notice', message);
+  clearTimeout(noticeTime);
+  noticeTime = setTimeout(() => say('notice', ''), 12000);
+}
+
 function hear(data) {
   if (data.kind === 'bytes') { multi.hear(data); return; }
   if (data.kind === 'threads') { startThreads(data); return; }
   multi.hear(data);
-  if (data.kind === 'started') { loading = false; showPaused(); multi.started(); }
+  if (data.kind === 'started') {
+    loading = false;
+    showPaused();
+    multi.started();
+    if (data.software) notice("Ce navigateur n'utilise pas la carte graphique, le jeu sera lent. Activez « accélération graphique » dans ses réglages (Système), puis relancez-le.");
+  } else if (data.kind === 'scale') { try { localStorage.setItem('blueorb-sharp', data.scale); } catch { /* private window */ } }
   else if (data.kind === 'speed') $('speed').textContent = `${Math.round(data.fps)} images/s`;
   else if (data.kind === 'saved') { if (data.paths.some((path) => path.endsWith('/main'))) listSaves(); }
   else if (data.kind === 'keyboard') askText(data.request);
@@ -615,6 +631,10 @@ for (const [id, name] of [['set-scale', 'scale'], ['set-layout', 'layout'], ['se
   $(id).value = settings[name];
   $(id).oninput = () => { settings[name] = $(id).value; keep(); fit(); setVolume(); };
 }
+$('set-scale').addEventListener('input', () => {
+  localStorage.removeItem('blueorb-sharp');
+  worker?.postMessage({ kind: 'scale', scale: sharpness(), adapt: !Number(settings.scale) });
+});
 let layoutMap = null;
 navigator.keyboard?.getLayoutMap?.().then((map) => { layoutMap = map; listKeys(); }, () => {});
 const NAMES = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Enter: 'Entrée', Backspace: 'Retour', Space: 'Espace', ShiftLeft: 'Maj', ShiftRight: 'Maj droite', ControlLeft: 'Ctrl', Escape: 'Échap', Tab: 'Tab' };

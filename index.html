@@ -48,6 +48,7 @@
 </main>
 
 <div id="play" hidden>
+  <p id="notice" role="status" hidden></p>
   <nav id="bar">
     <button id="menu" aria-expanded="false">Menu</button>
     <button id="multi" aria-pressed="false">Multi</button>
@@ -143,7 +144,7 @@
   </section>
   <section class="panel">
     <h2>Réglages</h2>
-    <label>Netteté <select id="set-scale"><option value="0">Automatique</option><option value="1">×1 (console)</option><option value="2">×2</option><option value="3">×3</option><option value="4">×4</option></select></label>
+    <label>Qualité <select id="set-scale"><option value="0">Automatique</option><option value="1">Performance (image de la 3DS)</option><option value="2">Nette (×2)</option><option value="3">Très nette (×3)</option><option value="4">Maximum (×4)</option></select></label>
     <label class="phone">Téléphone debout <select id="set-tall"><option value="big">Grand écran du haut</option><option value="stack">Deux écrans égaux</option><option value="one">Un grand, un petit</option></select></label>
     <label class="phone">Téléphone couché <select id="set-wide"><option value="beside">Boutons à côté</option><option value="full">Plein écran, petit écran dans le coin</option><option value="alone">Plein écran, un seul écran</option><option value="both">Les deux écrans côte à côte</option></select></label>
     <label class="phone">Boutons sur l'image <select id="set-glass"><option value="0.3">Très discrets</option><option value="0.55">Transparents</option><option value="0.85">Bien visibles</option></select></label>
@@ -153,7 +154,7 @@
     <label>Taille des boutons <select id="set-size"><option value="0.88">Petits</option><option value="1">Normaux</option><option value="1.14">Grands</option></select></label>
     <label>Vibration des boutons <select id="set-buzz"><option value="on">Oui</option><option value="off">Non</option></select></label>
     <label>Volume <input type="range" id="set-volume" min="0" max="100"></label>
-    <p class="hint">Netteté et langue : au prochain démarrage du jeu.</p>
+    <p class="hint">Automatique baisse la netteté si l'appareil ne suit pas. Le jeu saccade encore ? Choisissez Performance : jamais moins beau que sur la console. La langue change au prochain démarrage.</p>
   </section>
   <section class="panel">
     <h2>Commandes</h2>

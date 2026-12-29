@@ -4,6 +4,8 @@ import { renderer } from './gl.js';
 import * as storage from './storage.js';
 import * as S from './shared.js';
 
+// graphics drawn by the processor, when the browser can't or may not use the graphics card
+const SOFTWARE = /swiftshader|llvmpipe|softpipe|basic render|software/i;
 const FRAME = 1000 * 4481136 / 268111856;
 let game, gpu, memory, files, control, contexts, images, counters, samples, instance;
 let threadsReady = null;
@@ -25,6 +27,7 @@ async function start(options) {
   if (options.gpu !== false) {
     const fragment = await (await fetch(new URL('./raster.glsl', import.meta.url))).text();
     gpu = renderer({ memory, fragment, canvases: options.canvases, scale: options.scale });
+    if (gpu && options.adapt && SOFTWARE.test(gpu.name)) gpu.resize(1);
   }
   if (!gpu) {
     // no WebGL2: the processor draws, slowly
@@ -69,8 +72,10 @@ async function start(options) {
   if (game.start(language, BigInt(consoleId)) !== 0) throw new Error(text());
   if (gpu) game.use_gpu();
   if (options.skin) await wear(options.skin);
+  adapt = options.adapt === true;
+  calm = 5;
   running = true;
-  postMessage({ kind: 'started', memory: memory.buffer.byteLength, title, gpu: gpu && gpu.name });
+  postMessage({ kind: 'started', software: !gpu || SOFTWARE.test(gpu.name), memory: memory.buffer.byteLength, title, gpu: gpu && gpu.name });
   loop();
 }
 
@@ -189,6 +194,32 @@ function room({ what, nick, most }) {
   together = true;
 }
 
+// Lowers the sharpness by a step when this computer's graphics can't follow, down to the console's own, never below.
+const SLOW = 45; // milliseconds the GPU is behind at which pictures start to come late
+let lags = [], bad = [], adapt = false, calm = 0, pictures = 0, skipped = 0;
+function watchGpu() {
+  const lag = gpu.lag();
+  if (lag !== null) lags.push(lag);
+}
+function judge(cpu, fps) {
+  const middle = lags.sort((a, b) => a - b)[lags.length >> 1] ?? 0;
+  lags = [];
+  const missed = (gpu.counts.skipped - skipped) / Math.max(1, gpu.counts.pictures - pictures);
+  ({ pictures, skipped } = gpu.counts);
+  if (calm > 0) { calm--; return middle; }
+  // behind for the graphics' sake: not when the processor alone takes the time
+  bad.push((missed > .05 && cpu < 12) || middle > SLOW || (fps < 54 && cpu < 12 && middle > 25));
+  if (bad.length > 5) bad.shift();
+  if (adapt && gpu.scale() > 1 && bad.filter(Boolean).length >= 3) { sharpen(gpu.scale() - 1); postMessage({ kind: 'scale', scale: gpu.scale() }); }
+  return middle;
+}
+function sharpen(scale) {
+  if (!gpu) return;
+  gpu.resize(scale);
+  bad = [];
+  calm = 3;
+}
+
 const channel = new MessageChannel();
 let resume = null;
 channel.port1.onmessage = () => { const next = resume; resume = null; next(); };
@@ -202,6 +233,8 @@ async function loop() {
       if (together) { game.room_pump(); exchange(); }
       await new Promise((done) => setTimeout(done, 50));
       due = since = performance.now();
+      lags = [];
+      calm = 2;
       frames = busy = drawing = slowest = shown = 0;
       continue;
     }
@@ -226,7 +259,12 @@ async function loop() {
     // a picture is skipped when late, but one out of four always goes up
     const late = speed < 0 ? frames % 4 !== 0 : ran > due + FRAME && frames % 4 !== 0;
     if (!late) { draw(); shown++; }
-    if (gpu) game.end_drawing();
+    if (gpu) {
+      game.end_drawing();
+      watchGpu();
+      // the game keeps its speed, with fewer pictures
+      game.late(speed > 0 && !gpu.mustDraw() && (ran > due + FRAME * 1.5 || gpu.behind()) ? 1 : 0);
+    }
     if (together) exchange();
     drawing += performance.now() - ran;
     if (game.keyboard()) {
@@ -236,7 +274,8 @@ async function loop() {
     keep();
     const now = performance.now();
     if (now - since >= 1000) {
-      postMessage({ kind: 'speed', fps: frames * 1000 / (now - since), shown: shown * 1000 / (now - since), busy: busy / frames, drawing: drawing / frames, ...(gpu ? gpu.counts : {}), slowest, gpu: (game.drawing_time() - gpuTime) / frames, memory: memory.buffer.byteLength });
+      const lag = gpu ? judge(busy / frames, frames * 1000 / (now - since)) : 0;
+      postMessage({ kind: 'speed', lag, scale: gpu ? gpu.scale() : 1, fps: frames * 1000 / (now - since), shown: shown * 1000 / (now - since), busy: busy / frames, drawing: drawing / frames, ...(gpu ? gpu.counts : {}), slowest, gpu: (game.drawing_time() - gpuTime) / frames, memory: memory.buffer.byteLength });
       frames = busy = drawing = slowest = shown = 0;
       gpuTime = game.drawing_time();
       since = now;
@@ -259,7 +298,8 @@ onmessage = async ({ data }) => {
       give(data.text);
       if (game.answer_keyboard(data.button)) { keyboardOpen = false; postMessage({ kind: 'keyboard-done' }); }
       else postMessage({ kind: 'keyboard-refused' });
-    } else if (data.kind === 'wear') { if (running) await wear(data.name); }
+    } else if (data.kind === 'scale') { adapt = data.adapt; sharpen(data.scale); }
+    else if (data.kind === 'wear') { if (running) await wear(data.name); }
     else if (data.kind === 'bytes') { if (running && members.has(data.id)) { give(new Uint8Array(data.data)); game.room_feed(data.id); } }
     else if (data.kind === 'act') { if (running) { give(data.text); game.room_act(); } }
     else if (data.kind === 'room') { if (running) room(data); }

@@ -138,3 +138,6 @@ button:disabled { opacity: .5; cursor: default; }
 #cards > div { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .5rem; padding: .25rem .5rem; border-radius: 8px; background: #0c1424e6; font-size: .85rem; }
 #cards button { pointer-events: auto; min-height: 36px; padding: .1rem .7rem; font-size: .85rem; }
 .go { border-color: transparent; background: #1f6fe5; color: #fff; font-weight: 600; }
+
+#notice { position: absolute; z-index: 5; top: calc(env(safe-area-inset-top) + .5rem); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(92%, 30rem); margin: 0; padding: .5rem .8rem; border-radius: .6rem; background: rgb(16 24 36 / .92); color: #fff; font-size: .85rem; pointer-events: none; }
+#notice[hidden] { display: none; }
