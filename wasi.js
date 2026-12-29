@@ -54,6 +54,7 @@ class MemoryFile {
   constructor(data) {
     this.data = data || new Uint8Array(0);
     this.size = this.data.length;
+    this.modified = Date.now();
   }
   read(at, out) {
     const count = Math.max(0, Math.min(out.length, this.size - at));
@@ -68,10 +69,12 @@ class MemoryFile {
     }
     if (size < this.size) this.data.fill(0, size, this.size);
     this.size = size;
+    this.modified = Date.now();
   }
   write(at, bytes) {
     if (at + bytes.length > this.size) this.resize(at + bytes.length);
     this.data.set(bytes, at);
+    this.modified = Date.now();
   }
   bytes() {
     return this.data.slice(0, this.size);
@@ -104,7 +107,7 @@ export class Files {
   }
 }
 
-export function wasi({ memory, env = {}, files = null, spawn = () => -1, gl = null, print = console.log }) {
+export function wasi({ memory, env = {}, files = null, spawn = () => -1, gl = null, jit = null, print = console.log }) {
   let bytes, view;
   const refresh = () => {
     if (!bytes || bytes.buffer !== memory.buffer) {
@@ -131,12 +134,13 @@ export function wasi({ memory, env = {}, files = null, spawn = () => -1, gl = nu
     }
     return parts.join('/');
   };
-  const stat = (out, folder, size) => {
+  const stat = (out, folder, size, modified = 0) => {
     refresh();
     bytes.fill(0, out, out + 64);
     view.setUint8(out + 16, folder ? 3 : 4);
     view.setBigUint64(out + 24, 1n, true);
     view.setBigUint64(out + 32, BigInt(size), true);
+    for (const at of [40, 48, 56]) view.setBigUint64(out + at, BigInt(modified) * 1000000n, true);
   };
   const vectors = (at, count) => {
     refresh();
@@ -283,7 +287,7 @@ export function wasi({ memory, env = {}, files = null, spawn = () => -1, gl = nu
     fd_filestat_get: (fd, out) => {
       const handle = handles.get(fd);
       if (!handle) return BADF;
-      stat(out, handle.folder, handle.folder ? 0 : handle.node.size);
+      stat(out, handle.folder, handle.folder ? 0 : handle.node.size, handle.node?.modified);
       return OK;
     },
     fd_filestat_set_size: (fd, size) => {
@@ -350,7 +354,7 @@ export function wasi({ memory, env = {}, files = null, spawn = () => -1, gl = nu
       if (files.folders.has(path)) { stat(out, true, 0); return OK; }
       const node = files.files.get(path);
       if (!node) return NOENT;
-      stat(out, false, node.size);
+      stat(out, false, node.size, node.modified);
       return OK;
     },
     path_filestat_set_times: () => OK,
@@ -404,5 +408,5 @@ export function wasi({ memory, env = {}, files = null, spawn = () => -1, gl = nu
     },
   };
   const preview1 = new Proxy(calls, { get: (all, name) => all[name] || ((...args) => { print(`missing call ${String(name)}`); return NOSYS; }) });
-  return { wasi_snapshot_preview1: preview1, wasi: { 'thread-spawn': spawn }, env: { memory }, gl: { run: gl ? gl.run : () => {} } };
+  return { wasi_snapshot_preview1: preview1, wasi: { 'thread-spawn': spawn }, env: { memory }, gl: { run: gl ? gl.run : () => {} }, jit: jit || { compile() {}, free() {} } };
 }

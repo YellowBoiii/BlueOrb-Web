@@ -2,6 +2,7 @@
 import * as S from './shared.js';
 import * as storage from './storage.js';
 import { Controls, KEYS } from './controls.js';
+import { Multi } from './multi.js';
 
 const $ = (id) => document.getElementById(id);
 const GAMES = [['Rubis Oméga', '000400000011C400'], ['Saphir Alpha', '000400000011C500']];
@@ -13,7 +14,7 @@ const FORMAT = Uint8Array.of(0, 0, 4, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0);
 $('panels').append($('panels-template').content);
 
 // settings
-const defaults = { scale: 0, layout: 'auto', language: 2, pad: 'auto', volume: 80, skin: '', muted: false, keys: {} };
+const defaults = { scale: 0, layout: 'auto', language: 2, pad: 'auto', volume: 80, skin: '', muted: false, keys: {}, nick: '', together: true, follow: false, keepGame: matchMedia('(pointer: coarse)').matches, mover: 'stick', size: '1', buzz: 'on' };
 let settings = defaults;
 try { settings = { ...defaults, ...JSON.parse(localStorage.getItem('blueorb') || '{}') }; } catch { /* a broken setting is a default one */ }
 const keep = () => { try { localStorage.setItem('blueorb', JSON.stringify(settings)); } catch { /* private window */ } };
@@ -31,7 +32,7 @@ function say(id, message) {
 
 // isolation: shared memory needs two headers GitHub Pages does not send, the service worker adds them after one reload
 const ready = (async () => {
-  if (self.crossOriginIsolated) return true;
+  if (self.crossOriginIsolated) { follow(); return true; }
   if (!('serviceWorker' in navigator) || !self.isSecureContext) return false;
   await navigator.serviceWorker.register('./coi.js');
   await navigator.serviceWorker.ready;
@@ -40,6 +41,22 @@ const ready = (async () => {
   location.reload();
   return new Promise(() => {});
 })().catch(() => false);
+
+// a new version of the site is taken only from the home page, never under a running game
+function follow() {
+  if (!('serviceWorker' in navigator)) return;
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('./coi.js').then((registration) => {
+    const take = (next) => {
+      const go = () => { if (next.state === 'installed' && registration.active && !worker && !copying) next.postMessage('replace'); };
+      next.addEventListener('statechange', go);
+      go();
+    };
+    if (registration.waiting) take(registration.waiting);
+    registration.addEventListener('updatefound', () => take(registration.installing));
+  }, () => { /* no network */ });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !worker && !copying) location.reload(); });
+}
 
 function missing() {
   if (!self.isSecureContext) return 'Ouvrez cette page en https : le navigateur bloque sinon ce dont le jeu a besoin.';
@@ -56,6 +73,7 @@ function explain(error) {
 }
 
 // the game
+let copying = null;
 let worker = null, loading = false, sound = null, awake = null, scaleShown = 1;
 
 async function play(file) {
@@ -71,11 +89,13 @@ async function play(file) {
     $(slot).replaceChildren(canvas);
   }
   $('home').hidden = true;
+  document.documentElement.classList.add('playing');
   $('play').hidden = false;
   loading = true;
   showPaused();
   if (!$('drawer-panels').firstChild) $('drawer-panels').append(...$('panels').children);
   fit();
+  if (touching() && !installed() && !document.fullscreenElement) document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
   startSound();
   navigator.storage?.persist?.().catch(() => {});
   const canvases = [$('top'), $('bottom')].map((canvas) => canvas.transferControlToOffscreen());
@@ -96,7 +116,9 @@ async function play(file) {
 }
 
 function hear(data) {
-  if (data.kind === 'started') { loading = false; showPaused(); }
+  if (data.kind === 'bytes') { multi.hear(data); return; }
+  multi.hear(data);
+  if (data.kind === 'started') { loading = false; showPaused(); multi.started(); }
   else if (data.kind === 'speed') $('speed').textContent = `${Math.round(data.fps)} images/s`;
   else if (data.kind === 'saved') { if (data.paths.some((path) => path.endsWith('/main'))) listSaves(); }
   else if (data.kind === 'keyboard') askText(data.request);
@@ -109,13 +131,16 @@ function hear(data) {
 }
 
 function fail(error) {
+  multi.leave();
   if (worker) worker.terminate();
   worker = null;
+  for (const id of ['together', 'trade']) if ($(id).open) $(id).close();
   if ($('drawer').open) $('drawer').close();
   if ($('keyboard').open) $('keyboard').close();
   if (document.fullscreenElement) document.exitFullscreen();
   $('panels').append(...$('drawer-panels').children);
   $('play').hidden = true;
+  document.documentElement.classList.remove('playing');
   $('home').hidden = false;
   awake?.release().catch(() => {});
   sound?.context.suspend();
@@ -124,6 +149,7 @@ function fail(error) {
 
 // writes what is left to write, then lets the page go
 async function leave() {
+  multi.leave();
   if (worker) {
     await new Promise((done) => {
       self.addEventListener('blueorb', ({ detail }) => detail.kind === 'kept' && done());
@@ -160,18 +186,27 @@ async function stayAwake() {
 
 // pausing: the player's own pause, the menu and a hidden page each hold the game
 const holds = new Set();
+const multi = new Multi({
+  settings, keep,
+  tell: (message, transfer = []) => worker?.postMessage(message, transfer),
+  changed: (on) => { if (on) holds.delete('player'); hold('room', false); },
+});
+$('multi').onclick = () => { controls.release(); hold('menu', true); $('together').showModal(); };
+$('together').addEventListener('close', () => hold('menu', false));
 function hold(why, on) {
   on ? holds.add(why) : holds.delete(why);
-  Atomics.store(control, S.PAUSED, holds.size ? 1 : 0);
+  // the others would wait: nothing pauses the game in a room
+  Atomics.store(control, S.PAUSED, holds.size && !multi.on ? 1 : 0);
   controls.release();
   showPaused();
 }
 function showPaused() {
   const paused = holds.has('player');
+  $('pause').disabled = multi.on;
   $('pause').textContent = paused ? 'Reprendre' : 'Pause';
   $('wait').hidden = !loading && !paused;
   $('wait').textContent = loading ? 'Chargement du jeu…' : 'En pause';
-  if (sound) paused || holds.has('hidden') ? sound.context.suspend() : sound.context.resume();
+  if (sound) (paused || holds.has('hidden')) && !multi.on ? sound.context.suspend() : sound.context.resume();
 }
 document.addEventListener('visibilitychange', () => {
   hold('hidden', document.hidden);
@@ -187,8 +222,8 @@ $('fast').onclick = () => {
 };
 $('menu').onclick = () => { hold('menu', true); $('drawer').showModal(); };
 $('drawer').addEventListener('close', () => hold('menu', false));
-$('full').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : $('play').requestFullscreen?.().catch(() => {}));
-const LAYOUTS = ['auto', 'stack', 'side', 'big'];
+$('full').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {}));
+const LAYOUTS = ['auto', 'stack', 'side', 'big', 'one'];
 $('layout').onclick = () => {
   settings.layout = LAYOUTS[(LAYOUTS.indexOf(settings.layout) + 1) % LAYOUTS.length];
   $('set-layout').value = settings.layout;
@@ -207,29 +242,67 @@ quit.onclick = async () => {
 $('drawer').querySelector('form').append(quit);
 
 // both screens as big as the room allows
+const touching = () => settings.pad === 'on' || (settings.pad === 'auto' && matchMedia('(pointer: coarse)').matches);
+const installed = () => navigator.standalone === true || matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
+let front = 'upper';
 function fit() {
   if ($('play').hidden) return;
-  const touch = settings.pad === 'on' || (settings.pad === 'auto' && matchMedia('(pointer: coarse)').matches);
+  const touch = touching(), box = $('play').getBoundingClientRect(), wide = touch && box.width > box.height && box.height <= 600;
   $('play').classList.toggle('touch', touch);
+  $('play').classList.toggle('wide', wide);
+  $('play').style.setProperty('--u', `${Math.min(1, wide ? box.height / 360 : Math.min(box.width / 360, box.height / 700)) * settings.size}px`);
+  $('pad').classList.toggle('cross', settings.mover === 'cross');
+  $('mover').textContent = settings.mover === 'cross' ? 'Stick' : 'Croix';
   const { clientWidth: w, clientHeight: h } = $('stage');
   const stack = Math.min(w / 400, h / 480), side = Math.min(w / 720, h / 240);
-  const layout = settings.layout === 'auto' ? (side > stack ? 'side' : 'stack') : settings.layout;
-  const upper = layout === 'big' ? Math.min(w / 560, h / 240) : layout === 'side' ? side : stack;
-  const lower = layout === 'big' ? upper / 2 : upper;
-  scaleShown = upper;
-  $('screens').classList.toggle('row', layout !== 'stack');
-  for (const [box, width, s] of [['upper', 400, upper], ['lower', 320, lower]]) {
-    $(box).style.width = `${Math.floor(width * s)}px`;
-    $(box).style.height = `${Math.floor(240 * s)}px`;
+  let layout = settings.layout;
+  // a phone on its side has no room for both: one fills the middle, the other waits in the corner
+  if (wide) layout = 'one';
+  else if (layout === 'auto') layout = side > stack ? 'side' : touch && stack * 400 < w * 0.66 ? 'one' : 'stack';
+  const back = front === 'upper' ? 'lower' : 'upper', wides = { upper: 400, lower: 320 };
+  const sizes = { upper: layout === 'big' ? Math.min(w / 560, h / 240) : layout === 'side' ? side : stack };
+  sizes.lower = layout === 'big' ? sizes.upper / 2 : sizes.upper;
+  if (layout === 'one') {
+    const column = $('faces').offsetWidth + 16, mini = wide ? column - 16 : Math.max(96, w * 0.3);
+    sizes[front] = wide ? Math.min((w - 2 * column) / wides[front], h / 240) : Math.min(w / wides[front], h / 240);
+    sizes[back] = Math.min(mini / wides[back], wide ? h * 0.27 / 240 : h * 0.4 / 240);
+  }
+  scaleShown = sizes.upper;
+  if (layout === 'one') scaleShown = Math.max(sizes.upper, sizes.lower);
+  $('play').classList.toggle('one', layout === 'one');
+  $('swap').textContent = front === 'upper' ? 'Écran bas' : 'Écran haut';
+  $('screens').classList.toggle('row', layout === 'side' || layout === 'big');
+  for (const slot of ['upper', 'lower']) {
+    const width = wides[slot], s = sizes[slot];
+    $(slot).classList.toggle('mini', layout === 'one' && slot === back);
+    $(slot).style.width = `${Math.floor(width * s)}px`;
+    $(slot).style.height = `${Math.floor(240 * s)}px`;
     // the lower one's picture is as wide as the upper one's, what is past its own width stays out of the box
-    $(box).firstElementChild.style.width = `${Math.floor(width * s) * 400 / width}px`;
-    $(box).firstElementChild.style.height = `${Math.floor(240 * s)}px`;
+    $(slot).firstElementChild.style.width = `${Math.floor(width * s) * 400 / width}px`;
+    $(slot).firstElementChild.style.height = `${Math.floor(240 * s)}px`;
   }
 }
+const swap = () => { front = front === 'upper' ? 'lower' : 'upper'; controls.release(); fit(); };
+$('swap').onclick = swap;
+$('mover').onclick = () => { settings.mover = settings.mover === 'cross' ? 'stick' : 'cross'; keep(); controls.release(); fit(); };
+$('pad-menu').onclick = () => $('play').classList.toggle('bar');
+// the small screen is too small to play on: touching it brings it forward
+for (const slot of ['upper', 'lower']) {
+  $(slot).addEventListener('pointerdown', (event) => {
+    if (!$(slot).classList.contains('mini')) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    swap();
+  }, true);
+}
+// phones stop the sound after a call or a lock: the next touch brings it back
+document.addEventListener('pointerdown', () => { if (worker && !loading && sound && sound.context.state !== 'running' && !holds.has('player')) sound.context.resume(); }, true);
+if (!document.documentElement.requestFullscreen) $('full').hidden = true;
+addEventListener('resize', fit);
 new ResizeObserver(fit).observe($('stage'));
 
 controls.touch($('lower'));
-controls.pad($('pad'));
+controls.pad($('pad'), () => { if (settings.buzz === 'on') navigator.vibrate?.(9); });
 
 // the text the game asks for
 let asked = null;
@@ -260,14 +333,14 @@ async function choose() {
     try { [handle] = await self.showOpenFilePicker({ id: 'jeu' }); } catch (error) { if (error.name === 'AbortError') return; }
     if (handle) {
       storage.write('settings/rom', handle).catch(() => {});
-      await play(await handle.getFile());
+      await begin(await handle.getFile());
       return;
     }
   }
   $('rom').click();
 }
 $('pick').onclick = choose;
-$('rom').onchange = () => { if ($('rom').files[0]) play($('rom').files[0]); };
+$('rom').onchange = () => { const file = $('rom').files[0]; $('rom').value = ''; if (file) begin(file); };
 storage.read('settings/rom').then((handle) => {
   if (!handle?.getFile) return;
   $('again').textContent = `Reprendre ${handle.name}`;
@@ -281,6 +354,112 @@ storage.read('settings/rom').then((handle) => {
     }
   };
 }, () => {});
+
+// a copy of the game in the browser's private folder: phones do not let a page open the same file again
+$('set-keep').checked = settings.keepGame;
+$('set-keep').onchange = () => { settings.keepGame = $('set-keep').checked; keep(); };
+const games = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('games', { create: true });
+const size = (bytes) => `${(bytes / 1e9).toFixed(1).replace('.', ',')} Go`;
+async function begin(file) {
+  if (copying) return;
+  say('problem');
+  if (!(await ready)) { say('problem', missing()); return; }
+  const magic = file.size > 0x200 ? await file.slice(0x100, 0x104).text().catch(() => '') : '';
+  // a file that is not a game goes to the emulator, which says why
+  if (!settings.keepGame || !navigator.storage?.getDirectory || !/^NC(SD|CH)$/.test(magic)) { await play(file); return; }
+  const why = await copy(file);
+  if (why === 'stop') { await play(file); return; }
+  if (why) { say('problem', why === 'place' ? `Il n'y a pas assez de place pour garder le jeu : il lui faut ${size(file.size)}. Libérez de la place, ou décochez la case pour jouer sans le garder.` : `Le jeu n'a pas pu être gardé. Décochez la case pour jouer sans le garder. (${why})`); return; }
+  await playKept(file.name);
+}
+async function copy(file) {
+  const list = (await storage.read('settings/kept')) || [];
+  await navigator.storage.persist?.().catch(() => {});
+  const room = await navigator.storage.estimate?.().catch(() => null), old = list.find((game) => game.name === file.name);
+  if (room?.quota && room.quota - room.usage + (old?.size || 0) < file.size) return 'place';
+  // until it is whole again it is not offered
+  await storage.write('settings/kept', list.filter((game) => game !== old));
+  $('copying').hidden = false;
+  $('pick').disabled = true;
+  try { awake = await navigator.wakeLock.request('screen'); } catch { /* the phone may sleep */ }
+  const why = await new Promise((done) => {
+    copying = new Worker('./keep.js', { type: 'module' });
+    copying.onmessage = ({ data }) => {
+      if (data.done) { $('copy-bar').value = data.done; $('copied').textContent = `${Math.floor(data.done * 100)} %`; } else done(data.error || '');
+    };
+    copying.onerror = (event) => done(event.message || 'copie impossible');
+    $('copy-stop').onclick = () => done('stop');
+    copying.postMessage({ file, name: file.name });
+  });
+  copying.terminate();
+  copying = null;
+  awake?.release().catch(() => {});
+  $('copying').hidden = true;
+  $('pick').disabled = false;
+  if (why) (await games()).removeEntry(file.name).catch(() => {});
+  else await storage.write('settings/kept', [{ name: file.name, size: file.size }, ...list.filter((game) => game !== old)]);
+  await listKept();
+  return why;
+}
+async function playKept(name) {
+  let file;
+  try { file = await (await (await games()).getFileHandle(name)).getFile(); } catch {
+    await storage.write('settings/kept', ((await storage.read('settings/kept')) || []).filter((game) => game.name !== name));
+    await listKept();
+    say('problem', 'Le navigateur a effacé la copie du jeu. Choisissez à nouveau le fichier.');
+    return;
+  }
+  await play(file);
+}
+async function listKept() {
+  const list = (await storage.read('settings/kept')) || [];
+  $('kept').hidden = !list.length;
+  $('kept').replaceChildren(...list.map(({ name, size: bytes }) => {
+    const start = button('Jouer', () => playKept(name));
+    start.className = 'go';
+    return row(name, `Gardé dans cet appareil, ${size(bytes)}`, start, button('Supprimer', async () => {
+      if (!confirm(`Supprimer la copie de « ${name} » de cet appareil ? Vos sauvegardes restent.`)) return;
+      await storage.write('settings/kept', ((await storage.read('settings/kept')) || []).filter((game) => game.name !== name));
+      await (await games()).removeEntry(name).catch(() => {});
+      listKept();
+    }));
+  }));
+  if (list.length) $('pick').textContent = 'Choisir un autre fichier';
+  // what a closed page left half copied
+  if (!copying && navigator.storage?.getDirectory) {
+    const folder = await games();
+    for await (const name of folder.keys?.() || []) if (!copying && !list.some((game) => game.name === name)) folder.removeEntry(name).catch(() => {});
+  }
+}
+
+// adding the page to the home screen, and whether it will open without a network
+let offer = null;
+const apple = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function showInstall() {
+  $('install').hidden = !offer || installed();
+  const how = installed() || offer ? '' : apple ? "Dans Safari : bouton Partager, puis « Sur l'écran d'accueil ». Faites-le avant de choisir votre jeu : l'app installée ne voit pas ce que Safari a gardé (jeu, sauvegardes)."
+    : matchMedia('(pointer: coarse)').matches ? "Menu du navigateur (⋮), puis « Ajouter à l'écran d'accueil » ou « Installer l'application »." : '';
+  say('install-how', how);
+  $('app').hidden = $('install').hidden && !how && $('offline').hidden;
+}
+addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); offer = event; showInstall(); });
+addEventListener('appinstalled', () => { offer = null; showInstall(); });
+$('install').onclick = async () => { const asked = offer; offer = null; await asked.prompt(); showInstall(); };
+async function showOffline() {
+  const site = navigator.serviceWorker?.controller;
+  if (!site) return;
+  say('offline', 'Préparation du mode hors ligne…');
+  showInstall();
+  const whole = await new Promise((done) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => done(data);
+    site.postMessage('offline?', [port2]);
+    setTimeout(done, 60000, false);
+  });
+  say('offline', whole ? "Prêt hors ligne : la page s'ouvre sans réseau. Gardez aussi le jeu dans l'appareil pour y jouer sans réseau." : "Le mode hors ligne n'est pas encore prêt : rechargez la page avec du réseau.");
+  showInstall();
+}
+showInstall();
 
 // saves
 const button = (label, act) => {
@@ -383,7 +562,7 @@ function check(data) {
 }
 
 // settings and keys
-for (const [id, name] of [['set-scale', 'scale'], ['set-layout', 'layout'], ['set-language', 'language'], ['set-pad', 'pad'], ['set-volume', 'volume']]) {
+for (const [id, name] of [['set-scale', 'scale'], ['set-layout', 'layout'], ['set-language', 'language'], ['set-pad', 'pad'], ['set-volume', 'volume'], ['set-size', 'size'], ['set-buzz', 'buzz']]) {
   $(id).value = settings[name];
   $(id).oninput = () => { settings[name] = $(id).value; keep(); fit(); setVolume(); };
 }
@@ -413,6 +592,7 @@ $('keys-reset').onclick = () => { settings.keys = controls.reset(); keep(); list
 
 listSaves().catch(() => say('problem', 'Ce navigateur ne laisse pas la page garder vos sauvegardes (navigation privée ?).'));
 listSkins().catch(() => {});
+listKept().catch(() => {});
 listKeys();
 setVolume();
-ready.then((ok) => { if (!ok) say('problem', missing()); else sessionStorage.removeItem('reloaded'); });
+ready.then((ok) => { if (!ok) say('problem', missing()); else { sessionStorage.removeItem('reloaded'); showOffline(); } });

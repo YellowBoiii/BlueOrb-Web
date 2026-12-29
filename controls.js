@@ -57,6 +57,7 @@ export class Controls {
     this.held.clear();
     this.pressed.clear();
     this.stick = [0, 0];
+    this.lift?.();
     Atomics.store(this.control, S.TOUCH_X, -1);
     Atomics.store(this.control, S.TOUCH_Y, -1);
     this.write();
@@ -105,33 +106,88 @@ export class Controls {
     }
   }
 
-  // the buttons and the stick of the page, for phones
-  pad(pad) {
-    for (const button of pad.querySelectorAll('[data-key]')) {
-      const press = (down) => {
-        down ? this.pressed.add(button.dataset.key) : this.pressed.delete(button.dataset.key);
-        button.classList.toggle('down', down);
-        this.write();
-      };
-      button.addEventListener('pointerdown', (event) => { event.preventDefault(); button.setPointerCapture(event.pointerId); press(true); });
-      for (const kind of ['pointerup', 'pointercancel']) button.addEventListener(kind, () => press(false));
-      button.addEventListener('contextmenu', (event) => event.preventDefault());
-    }
-    const stick = pad.querySelector('#stick'), knob = stick.firstElementChild;
-    const move = (event) => {
-      const box = stick.getBoundingClientRect(), reach = box.width / 2 - 20;
-      let x = (event.clientX - box.left - box.width / 2) / reach, y = (event.clientY - box.top - box.height / 2) / reach;
+  // the buttons and the stick of the page, for phones. A finger may slide from one button to the next, and the stick
+  // is centred where the thumb lands
+  pad(pad, buzz) {
+    const buttons = [...pad.querySelectorAll('[data-key]')], fingers = new Map();
+    const move = pad.querySelector('#move'), stick = pad.querySelector('#stick'), knob = stick.firstElementChild, cross = pad.querySelector('#cross');
+    const isCross = () => pad.classList.contains('cross');
+    let thumb = null, middle = [0, 0], reach = 1, directions = [];
+    const apply = () => {
+      const now = new Set(directions);
+      for (const under of fingers.values()) for (const name of under) now.add(name);
+      if ([...now].some((name) => !this.pressed.has(name))) buzz();
+      this.pressed = now;
+      for (const button of buttons) button.classList.toggle('down', now.has(button.dataset.key));
+      for (const name of ['up', 'down', 'left', 'right']) cross.classList.toggle(name, now.has(name));
+      this.write();
+    };
+    // the buttons under a finger: two when it lies between them, as a thumb does on A and B
+    const under = (event) => {
+      const found = [];
+      for (const button of buttons) {
+        const box = button.getBoundingClientRect(), slack = box.width * 0.2;
+        const x = event.clientX - box.left - box.width / 2, y = event.clientY - box.top - box.height / 2;
+        const inside = button.parentElement.id === 'faces' ? Math.hypot(x, y) < box.width / 2 + slack : Math.abs(x) < box.width / 2 + slack && Math.abs(y) < box.height / 2 + slack;
+        if (inside) found.push(button.dataset.key);
+      }
+      return found;
+    };
+    const steer = (event) => {
+      let x = (event.clientX - middle[0]) / reach, y = (event.clientY - middle[1]) / reach;
       const length = Math.max(1, Math.hypot(x, y));
       x /= length;
       y /= length;
-      this.stick = Math.hypot(x, y) < 0.15 ? [0, 0] : [x, -y];
-      knob.style.transform = `translate(${x * reach}px, ${y * reach}px)`;
-      this.write();
+      const far = Math.hypot(x, y);
+      if (isCross()) {
+        // eight ways, the straight ones wider than the diagonals
+        const near = far < 0.25, ax = Math.abs(x), ay = Math.abs(y);
+        directions = near ? [] : [...(ax > ay * 0.5 ? [x > 0 ? 'right' : 'left'] : []), ...(ay > ax * 0.5 ? [y > 0 ? 'down' : 'up'] : [])];
+        this.stick = [0, 0];
+      } else {
+        directions = [];
+        this.stick = far < 0.15 ? [0, 0] : [x, -y];
+        knob.style.transform = `translate(${x * reach}px, ${y * reach}px)`;
+      }
+      apply();
     };
-    stick.addEventListener('pointerdown', (event) => { event.preventDefault(); stick.setPointerCapture(event.pointerId); move(event); });
-    stick.addEventListener('pointermove', (event) => { if (stick.hasPointerCapture(event.pointerId)) move(event); });
-    for (const kind of ['pointerup', 'pointercancel']) {
-      stick.addEventListener(kind, () => { this.stick = [0, 0]; knob.style.transform = ''; this.write(); });
+    move.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      if (thumb !== null) return;
+      thumb = event.pointerId;
+      move.setPointerCapture(thumb);
+      const box = (isCross() ? cross : stick).getBoundingClientRect(), zone = move.getBoundingClientRect();
+      reach = box.width / 2 - (isCross() ? 0 : box.width * 0.16);
+      middle = [box.left + box.width / 2, box.top + box.height / 2];
+      if (!isCross()) {
+        const half = box.width / 2, inside = (value, from, to) => Math.max(from + half, Math.min(to - half, value));
+        const at = [inside(event.clientX, zone.left, zone.right), inside(event.clientY, zone.top, zone.bottom)];
+        stick.style.translate = `${at[0] - middle[0]}px ${at[1] - middle[1]}px`;
+        middle = at;
+      }
+      steer(event);
+    });
+    move.addEventListener('pointermove', (event) => { if (event.pointerId === thumb) steer(event); });
+    const drop = (event) => {
+      if (event.pointerId !== thumb) return;
+      thumb = null;
+      directions = [];
+      this.stick = [0, 0];
+      knob.style.transform = stick.style.translate = '';
+      apply();
+    };
+    for (const kind of ['pointerup', 'pointercancel', 'lostpointercapture']) move.addEventListener(kind, drop);
+
+    for (const button of buttons) {
+      button.addEventListener('pointerdown', (event) => { event.preventDefault(); button.setPointerCapture(event.pointerId); fingers.set(event.pointerId, under(event)); apply(); });
+      button.addEventListener('pointermove', (event) => {
+        if (!fingers.has(event.pointerId)) return;
+        const now = under(event);
+        if (now.join() !== fingers.get(event.pointerId).join()) { fingers.set(event.pointerId, now); apply(); }
+      });
+      for (const kind of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(kind, (event) => { if (fingers.delete(event.pointerId)) apply(); });
     }
+    pad.addEventListener('contextmenu', (event) => event.preventDefault());
+    this.lift = () => { fingers.clear(); thumb = null; directions = []; knob.style.transform = stick.style.translate = ''; apply(); };
   }
 }

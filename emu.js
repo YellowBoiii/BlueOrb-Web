@@ -65,7 +65,7 @@ async function start(options) {
     }
     return -1;
   };
-  instance = await WebAssembly.instantiate(module, wasi({ memory, env, files, spawn, gl: gpu, print: (line) => console.warn(line) }));
+  instance = await WebAssembly.instantiate(module, wasi({ memory, jit: translator(), env, files, spawn, gl: gpu, print: (line) => console.warn(line) }));
   game = instance.exports;
   game._initialize();
   give(`/rom/game.3ds\n${name}`);
@@ -86,6 +86,24 @@ async function wear(name) {
     if (game.wear()) error = text();
   }
   postMessage({ kind: 'skin', name, error });
+}
+
+// compiles in the background what the game's most used code got translated to, on this computer only
+function translator() {
+  let imports, table;
+  const free = (first, count) => { for (let i = first; i < first + count; i++) table.set(i, null); };
+  const compile = (ticket, at, length, count) => {
+    if (!imports) {
+      table = game.__indirect_function_table;
+      imports = { e: { m: memory, r1: game.jit_read8, r2: game.jit_read16, r4: game.jit_read32, w1: game.jit_write8, w2: game.jit_write16, w4: game.jit_write32, s: game.jit_step } };
+    }
+    WebAssembly.instantiate(new Uint8Array(memory.buffer).slice(at >>> 0, (at >>> 0) + length), imports).then(({ instance }) => {
+      const first = table.grow(count);
+      for (let i = 0; i < count; i++) table.set(first + i, instance.exports[i]);
+      if (!game.jit_ready(ticket, first)) free(first, count);
+    }).catch((error) => { console.warn(error); game.jit_ready(ticket, 0); });
+  };
+  return { compile, free };
 }
 
 function give(value) {
@@ -127,6 +145,8 @@ function play() {
 }
 
 // Stores what the game wrote once it stops writing for a moment, all at once.
+// the console's own files, and those of the multiplayer modules
+const KEPT = /^data\/(user\/|coop_zones\/|blueorb-)/;
 let quietFrames = 0, storing = Promise.resolve();
 function keep(now = false) {
   if (!files.changed.size) { quietFrames = 0; return storing; }
@@ -134,7 +154,7 @@ function keep(now = false) {
   quietFrames = 0;
   const changes = [];
   for (const path of files.changed) {
-    if (!path.startsWith('data/user/') || path.endsWith('/')) continue;
+    if (!KEPT.test(path) || path.endsWith('/')) continue;
     const node = files.files.get(path);
     changes.push([path, node ? node.bytes() : null]);
   }
@@ -148,6 +168,30 @@ function keep(now = false) {
   return storing;
 }
 
+// playing together: the page holds the data channels, bytes for and from each member pass by here
+let together = false, members = new Set(), told = '';
+function exchange() {
+  for (const id of members) {
+    const size = game.room_take(id);
+    if (size) {
+      const at = game.room_out() >>> 0, data = new Uint8Array(memory.buffer).slice(at, at + size).buffer;
+      postMessage({ kind: 'bytes', id, data }, [data]);
+    }
+    if (!game.room_linked(id)) { members.delete(id); postMessage({ kind: 'unlink', id }); }
+  }
+  const now = game.room_state(), state = text();
+  if (now === 2) { together = false; members.clear(); postMessage({ kind: 'room-over', why: state }); }
+  else if (state !== told) { told = state; postMessage({ kind: 'together', state: JSON.parse(state) }); }
+}
+function room({ what, nick, most }) {
+  members = new Set(what === 'join' ? [0] : []);
+  told = '';
+  if (what === 'leave') { game.room_leave(); together = false; return; }
+  give(nick);
+  what === 'open' ? game.room_open(most) : game.room_join();
+  together = true;
+}
+
 const channel = new MessageChannel();
 let resume = null;
 channel.port1.onmessage = () => { const next = resume; resume = null; next(); };
@@ -158,6 +202,7 @@ async function loop() {
   while (running) {
     if (Atomics.load(control, S.PAUSED) || keyboardOpen) {
       await keep(true);
+      if (together) { game.room_pump(); exchange(); }
       await new Promise((done) => setTimeout(done, 50));
       due = since = performance.now();
       frames = busy = drawing = slowest = shown = 0;
@@ -185,6 +230,7 @@ async function loop() {
     const late = speed < 0 ? frames % 4 !== 0 : ran > due + FRAME && frames % 4 !== 0;
     if (!late) { draw(); shown++; }
     if (gpu) game.end_drawing();
+    if (together) exchange();
     drawing += performance.now() - ran;
     if (game.keyboard()) {
       keyboardOpen = true;
@@ -216,7 +262,12 @@ onmessage = async ({ data }) => {
       if (game.answer_keyboard(data.button)) { keyboardOpen = false; postMessage({ kind: 'keyboard-done' }); }
       else postMessage({ kind: 'keyboard-refused' });
     } else if (data.kind === 'wear') { if (running) await wear(data.name); }
-    else if (data.kind === 'keep') { if (files) await keep(true); postMessage({ kind: 'kept' }); }
+    else if (data.kind === 'bytes') { if (running && members.has(data.id)) { give(new Uint8Array(data.data)); game.room_feed(data.id); } }
+    else if (data.kind === 'act') { if (running) { give(data.text); game.room_act(); } }
+    else if (data.kind === 'room') { if (running) room(data); }
+    else if (data.kind === 'link') {
+      if (running && together) { data.on ? members.add(data.id) : members.delete(data.id); game.room_link(data.id, data.on); }
+    } else if (data.kind === 'keep') { if (files) await keep(true); postMessage({ kind: 'kept' }); }
     else if (data.kind === 'status') { game.status(); postMessage({ kind: 'status', text: text() }); }
   } catch (error) {
     running = false;

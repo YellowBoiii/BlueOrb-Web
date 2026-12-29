@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="BlueOrb dans le navigateur : jouez avec votre propre copie du jeu.">
 <meta name="theme-color" content="#12151c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="BlueOrb">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icon-180.png">
 <title>BlueOrb</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
@@ -21,11 +26,22 @@
 
   <section id="start">
     <p class="own"><strong>Apportez votre propre copie du jeu.</strong> Le fichier reste sur votre appareil : rien n'est envoyé, ni le jeu, ni vos sauvegardes, ni vos skins.</p>
+    <ul id="kept" class="list" hidden></ul>
     <button id="again" class="main" hidden></button>
     <button id="pick" class="main">Choisir le fichier du jeu</button>
     <input type="file" id="rom" hidden>
     <p class="hint">Fichier .3ds, .cci ou .cxi déchiffré.</p>
+    <label class="check"><input type="checkbox" id="set-keep"> <span>Garder le jeu dans cet appareil, pour y rejouer sans le fichier et hors ligne (environ 2 Go)</span></label>
+    <div id="copying" role="status" hidden><p>Copie du jeu : <output id="copied">0 %</output>. Gardez cette page ouverte.</p><progress id="copy-bar" max="1" value="0" aria-label="Copie du jeu"></progress><button id="copy-stop" class="quiet">Jouer sans garder le jeu</button></div>
+    <p id="invited" class="hint" hidden>Vous êtes invité dans un salon : choisissez votre jeu, vous pourrez ensuite rejoindre le salon.</p>
     <p id="problem" class="problem" role="alert" hidden></p>
+  </section>
+
+  <section id="app" class="panel" hidden>
+    <h2>Installer BlueOrb</h2>
+    <button id="install" hidden>Ajouter à l'écran d'accueil</button>
+    <p id="install-how" class="hint" hidden></p>
+    <p id="offline" class="hint" role="status" hidden></p>
   </section>
 
   <div id="panels"></div>
@@ -34,6 +50,7 @@
 <div id="play" hidden>
   <nav id="bar">
     <button id="menu" aria-expanded="false">Menu</button>
+    <button id="multi" aria-pressed="false">Multi</button>
     <button id="pause">Pause</button>
     <button id="mute">Couper le son</button>
     <button id="fast" aria-pressed="false">Vitesse ×2</button>
@@ -49,14 +66,56 @@
     <p id="wait" role="status">Chargement…</p>
   </div>
   <div id="pad" aria-hidden="true">
-    <div class="shoulder"><button data-key="l">L</button><button data-key="r">R</button></div>
-    <div id="stick"><i></i></div>
+    <button data-key="l">L</button><button data-key="r">R</button>
+    <div id="move"><div id="stick"><i></i></div><div id="cross"><b></b><b></b></div></div>
+    <button id="pad-menu">☰</button><button id="swap">Écran bas</button><button id="mover">Croix</button>
     <div id="faces"><button data-key="x">X</button><button data-key="y">Y</button><button data-key="a">A</button><button data-key="b">B</button></div>
-    <div class="middle"><button data-key="select">Select</button><button data-key="start">Start</button></div>
+    <button data-key="select">Select</button><button data-key="start">Start</button>
   </div>
 </div>
 
 <dialog id="drawer"><div id="drawer-panels"></div><form method="dialog"><button class="main">Reprendre</button></form></dialog>
+
+<dialog id="together" aria-labelledby="together-title">
+  <h2 id="together-title">Jouer à plusieurs</h2>
+  <label class="line">Pseudo <input id="nick" maxlength="16" autocomplete="off" spellcheck="false"></label>
+  <div id="room-out">
+    <button id="room-open" class="main">Créer un salon</button>
+    <div class="line"><input id="room-code" aria-label="Invitation reçue" placeholder="Invitation reçue" autocomplete="off" autocapitalize="off" spellcheck="false"><button id="room-join">Rejoindre</button></div>
+    <p class="hint"><strong>Les joueurs d'un salon peuvent voir l'adresse IP les uns des autres</strong> : le jeu passe directement de l'un à l'autre, sans serveur. Ne partagez vos invitations qu'avec des gens de confiance.</p>
+    <p class="hint">Seuls des messages de jeu circulent, jamais votre fichier de jeu ni votre sauvegarde. Certains réseaux (4G/5G, école, entreprise) empêchent la liaison directe.</p>
+  </div>
+  <p id="room-busy" role="status" hidden></p>
+  <div id="answer" hidden>
+    <p>Envoyez cette réponse à l'hôte, qui la colle dans son salon. Gardez cette page ouverte.</p>
+    <div class="line"><input id="answer-text" aria-label="Votre réponse" readonly><button id="answer-copy" class="go">Copier la réponse</button></div>
+    <button id="answer-stop" class="quiet">Abandonner</button>
+  </div>
+  <div id="room-in" hidden>
+    <div class="line" id="room-short"><code id="room-name"></code><button id="room-link">Copier le lien</button></div>
+    <ul id="members" class="list"></ul>
+    <div id="invite-part">
+      <button id="invite">Inviter un joueur</button>
+      <div id="inviting" hidden>
+        <div class="line"><input id="invite-link" aria-label="Lien d'invitation" readonly><button id="invite-copy" class="go">1. Copier le lien</button></div>
+        <div class="line"><input id="invite-answer" aria-label="Réponse du joueur" placeholder="2. Collez ici sa réponse" autocomplete="off" spellcheck="false"></div>
+        <p class="hint">Le lien vaut pour un seul joueur, pendant 15 minutes. Il contient votre adresse IP : envoyez-le en privé.</p>
+      </div>
+    </div>
+    <label class="line">Mode coop : combattre ensemble <input type="checkbox" id="room-mode"></label>
+    <label class="line">Suivre le chef quand il change de lieu <input type="checkbox" id="room-follow"></label>
+    <button id="room-leave">Quitter le salon</button>
+  </div>
+  <p id="room-problem" class="problem" role="alert" hidden></p>
+  <form method="dialog"><button class="main">Retour au jeu</button></form>
+</dialog>
+
+<dialog id="trade" aria-labelledby="trade-with">
+  <h2 id="trade-with"></h2>
+  <div class="two"><div><h3>Votre équipe</h3><div id="trade-mine"></div></div><div><h3>Son offre</h3><div id="trade-theirs"></div></div></div>
+  <p id="trade-status" role="status"></p>
+  <div class="line"><button id="trade-no">Annuler</button><button id="trade-yes" class="main">Confirmer l'échange</button></div>
+</dialog>
 
 <dialog id="keyboard">
   <form id="keyboard-form">
@@ -85,9 +144,11 @@
   <section class="panel">
     <h2>Réglages</h2>
     <label>Netteté <select id="set-scale"><option value="0">Automatique</option><option value="1">×1 (console)</option><option value="2">×2</option><option value="3">×3</option><option value="4">×4</option></select></label>
-    <label>Disposition <select id="set-layout"><option value="auto">Automatique</option><option value="stack">L'un sur l'autre</option><option value="side">Côte à côte</option><option value="big">Grand écran du haut</option></select></label>
+    <label>Disposition <select id="set-layout"><option value="auto">Automatique</option><option value="stack">L'un sur l'autre</option><option value="side">Côte à côte</option><option value="big">Grand écran du haut</option><option value="one">Un grand, un petit</option></select></label>
     <label>Langue de la console <select id="set-language"><option value="2">Français</option><option value="1">Anglais</option><option value="3">Allemand</option><option value="5">Espagnol</option><option value="4">Italien</option><option value="0">Japonais</option><option value="7">Coréen</option></select></label>
     <label>Boutons tactiles <select id="set-pad"><option value="auto">Automatique</option><option value="on">Toujours</option><option value="off">Jamais</option></select></label>
+    <label>Taille des boutons <select id="set-size"><option value="0.88">Petits</option><option value="1">Normaux</option><option value="1.14">Grands</option></select></label>
+    <label>Vibration des boutons <select id="set-buzz"><option value="on">Oui</option><option value="off">Non</option></select></label>
     <label>Volume <input type="range" id="set-volume" min="0" max="100"></label>
     <p class="hint">Netteté et langue : au prochain démarrage du jeu.</p>
   </section>
