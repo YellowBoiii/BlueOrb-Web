@@ -76,10 +76,46 @@ function explain(error) {
 let copying = null;
 let worker = null, loading = false, sound = null, awake = null, scaleShown = 1;
 
+// the emulator's helpers, made by the page one after the other: Safari fails to load workers that start together
+// through a service worker (WebKit bug 322883), with an error event that says nothing. Another address, another try
+let threads = [];
+function stopWorkers() {
+  worker?.terminate();
+  for (const thread of threads) thread.terminate();
+  worker = null;
+  threads = [];
+}
+async function startThreads({ slots, start }) {
+  const owner = worker;
+  const load = (slot, attempt) => new Promise((done) => {
+    const thread = new Worker(`./threads.js?${slot}-${attempt}`, { type: 'module' });
+    let ready = false;
+    thread.onmessage = () => { ready = true; done(thread); };
+    thread.onerror = (event) => {
+      if (ready) { if (worker === owner) fail(`fil d'exécution : ${event.message || 'arrêté'}`); return; }
+      thread.terminate();
+      done(null);
+    };
+    thread.postMessage({ ...start, slot: slot * 4 });
+  });
+  for (let slot = 0; slot < slots; slot++) {
+    let thread = null;
+    for (let attempt = 0; attempt < 4 && !thread; attempt++) {
+      if (attempt) await new Promise((done) => setTimeout(done, 150 * attempt));
+      thread = await load(slot, attempt);
+      // the player left meanwhile
+      if (worker !== owner) { thread?.terminate(); return; }
+    }
+    if (!thread) { fail("Le navigateur n'a pas pu charger une partie du jeu. Fermez complètement la page, rouvrez-la et réessayez."); return; }
+    threads.push(thread);
+  }
+  owner.postMessage({ kind: 'threads' });
+}
+
 async function play(file) {
   say('problem');
   if (!(await ready)) { say('problem', missing()); return; }
-  if (worker) worker.terminate();
+  stopWorkers();
   for (const [slot, id] of [['upper', 'top'], ['lower', 'bottom']]) {
     // a canvas can be handed to a worker only once
     const canvas = document.createElement('canvas');
@@ -104,7 +140,8 @@ async function play(file) {
   const scale = Number(settings.scale) || Math.max(1, Math.min(small ? 2 : 3, Math.round(scaleShown * devicePixelRatio)));
   control[S.PAUSED] = 0;
   worker = new Worker('./emu.js', { type: 'module' });
-  worker.onmessage = ({ data }) => hear(data);
+  const mine = worker;
+  worker.onmessage = ({ data }) => { if (worker === mine) hear(data); };
   worker.onerror = (event) => fail(event.message || 'Le jeu ne démarre pas.');
   worker.postMessage({
     kind: 'start', rom: file, canvases, control, scale, language: Number(settings.language), name: 'BlueOrb',
@@ -117,6 +154,7 @@ async function play(file) {
 
 function hear(data) {
   if (data.kind === 'bytes') { multi.hear(data); return; }
+  if (data.kind === 'threads') { startThreads(data); return; }
   multi.hear(data);
   if (data.kind === 'started') { loading = false; showPaused(); multi.started(); }
   else if (data.kind === 'speed') $('speed').textContent = `${Math.round(data.fps)} images/s`;
@@ -132,8 +170,7 @@ function hear(data) {
 
 function fail(error) {
   multi.leave();
-  if (worker) worker.terminate();
-  worker = null;
+  stopWorkers();
   for (const id of ['together', 'trade']) if ($(id).open) $(id).close();
   if ($('drawer').open) $('drawer').close();
   if ($('keyboard').open) $('keyboard').close();
@@ -156,8 +193,7 @@ async function leave() {
       worker.postMessage({ kind: 'keep' });
       setTimeout(done, 3000);
     });
-    worker.terminate();
-    worker = null;
+    stopWorkers();
   }
 }
 

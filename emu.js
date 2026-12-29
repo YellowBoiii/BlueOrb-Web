@@ -6,6 +6,7 @@ import * as S from './shared.js';
 
 const FRAME = 1000 * 4481136 / 268111856;
 let game, gpu, memory, files, control, contexts, images, counters, samples, instance;
+let threadsReady = null;
 let running = false, keyboardOpen = false;
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
 
@@ -46,12 +47,8 @@ async function start(options) {
   // the threads are made before the game starts, a busy worker cannot make any
   const module = await WebAssembly.compileStreaming(fetch(new URL("./zakuro.wasm", import.meta.url)));
   const slots = threads + 4, table = new Int32Array(new SharedArrayBuffer(slots * 16));
-  await Promise.all(Array.from({ length: slots }, (_, i) => new Promise((done, fail) => {
-    const worker = new Worker(new URL('./threads.js', import.meta.url), { type: 'module' });
-    worker.onmessage = done;
-    worker.onerror = (error) => { fail(error); postMessage({ kind: 'failed', error: `fil d'exécution : ${error.message}` }); };
-    worker.postMessage({ module, memory, table, slot: i * 4, env });
-  })));
+  // by the page: Safari on iPhone does not load a worker made by a worker
+  await new Promise((done) => { threadsReady = done; postMessage({ kind: 'threads', slots, start: { module, memory, table, env } }); });
   let lastThread = 0;
   const spawn = (argument) => {
     for (let slot = 0; slot < table.length; slot += 4) {
@@ -256,6 +253,7 @@ async function loop() {
 
 onmessage = async ({ data }) => {
   try {
+    if (data.kind === 'threads') { threadsReady(); return; }
     if (data.kind === 'start') await start(data);
     else if (data.kind === 'keyboard') {
       give(data.text);
