@@ -1,0 +1,225 @@
+// The emulation worker: runs the game, draws both screens, feeds the sound ring and keeps the saves.
+import { Files, RomFile, wasi } from './wasi.js';
+import { renderer } from './gl.js';
+import * as storage from './storage.js';
+import * as S from './shared.js';
+
+const FRAME = 1000 * 4481136 / 268111856;
+let game, gpu, memory, files, control, contexts, images, counters, samples, instance;
+let running = false, keyboardOpen = false;
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
+
+// Biggest memory the browser agrees to reserve, phones often refuse 2 GiB.
+function reserve() {
+  for (const maximum of [32768, 24576, 16384]) {
+    try { return new WebAssembly.Memory({ initial: 1024, maximum, shared: true }); } catch (error) { console.warn(error); }
+  }
+  throw new Error('Ce navigateur ne donne pas assez de mémoire au jeu.');
+}
+
+async function start(options) {
+  const { rom, threads, language, name, consoleId, title } = options;
+  ({ control, counters, samples } = options);
+  memory = reserve();
+  if (options.gpu !== false) {
+    const fragment = await (await fetch(new URL('./raster.glsl', import.meta.url))).text();
+    gpu = renderer({ memory, fragment, canvases: options.canvases, scale: options.scale });
+  }
+  if (!gpu) {
+    // no WebGL2: the processor draws, slowly
+    contexts = options.canvases.map((canvas) => canvas.getContext('2d', { alpha: false }));
+    images = [new ImageData(400, 240), new ImageData(320, 240)];
+  }
+  files = new Files();
+  files.addFolder('data/user/savedata');
+  for (const [path, data] of await storage.under('data/')) files.add(path, data);
+  files.add('rom/game.3ds', new RomFile(rom));
+
+  const env = {
+    RAYON_NUM_THREADS: String(threads),
+    RUST_MIN_STACK: String(2 << 20),
+    UTC_OFFSET_SECONDS: String(-new Date().getTimezoneOffset() * 60),
+    // the drawing's vertices are worked out on another thread while the game goes on
+    ZAKURO_SHADE_AHEAD: gpu && threads > 1 ? '1' : '0',
+    ...options.env,
+  };
+  // the threads are made before the game starts, a busy worker cannot make any
+  const module = await WebAssembly.compileStreaming(fetch(new URL("./zakuro.wasm", import.meta.url)));
+  const slots = threads + 4, table = new Int32Array(new SharedArrayBuffer(slots * 16));
+  await Promise.all(Array.from({ length: slots }, (_, i) => new Promise((done, fail) => {
+    const worker = new Worker(new URL('./threads.js', import.meta.url), { type: 'module' });
+    worker.onmessage = done;
+    worker.onerror = (error) => { fail(error); postMessage({ kind: 'failed', error: `fil d'exécution : ${error.message}` }); };
+    worker.postMessage({ module, memory, table, slot: i * 4, env });
+  })));
+  let lastThread = 0;
+  const spawn = (argument) => {
+    for (let slot = 0; slot < table.length; slot += 4) {
+      if (Atomics.compareExchange(table, slot, 0, 1) === 0) {
+        Atomics.store(table, slot + 1, ++lastThread);
+        Atomics.store(table, slot + 2, argument);
+        Atomics.store(table, slot, 2);
+        Atomics.notify(table, slot);
+        return lastThread;
+      }
+    }
+    return -1;
+  };
+  instance = await WebAssembly.instantiate(module, wasi({ memory, env, files, spawn, gl: gpu, print: (line) => console.warn(line) }));
+  game = instance.exports;
+  game._initialize();
+  give(`/rom/game.3ds\n${name}`);
+  if (game.start(language, BigInt(consoleId)) !== 0) throw new Error(text());
+  if (gpu) game.use_gpu();
+  if (options.skin) await wear(options.skin);
+  running = true;
+  postMessage({ kind: 'started', memory: memory.buffer.byteLength, title, gpu: gpu && gpu.name });
+  loop();
+}
+
+// the player's own model in place of the hero, '' for the hero
+async function wear(name) {
+  const data = name ? await storage.read(`skins/${name}`) : '';
+  let error = data === undefined ? 'fichier introuvable' : '';
+  if (!error) {
+    give(data);
+    if (game.wear()) error = text();
+  }
+  postMessage({ kind: 'skin', name, error });
+}
+
+function give(value) {
+  const raw = typeof value === 'string' ? new TextEncoder().encode(value) : value;
+  const at = game.inbox(raw.length) >>> 0;
+  new Uint8Array(memory.buffer).set(raw, at);
+}
+
+function text() {
+  const at = game.text_ptr() >>> 0;
+  return new TextDecoder().decode(new Uint8Array(memory.buffer).slice(at, at + game.text_len()));
+}
+
+function draw() {
+  for (const which of [0, 1]) {
+    if (gpu && game.present(which)) continue;
+    const at = game.screen(which) >>> 0;
+    if (!at) continue;
+    if (gpu) { gpu.picture(which, new Uint8Array(memory.buffer, at, (which ? 320 : 400) * 240 * 4)); continue; }
+    const image = images[which];
+    image.data.set(new Uint8Array(memory.buffer, at, image.data.length));
+    contexts[which].putImageData(image, 0, 0);
+  }
+}
+
+function play() {
+  const count = game.sound_len(), at = game.sound_ptr() >>> 0;
+  if (!count || Atomics.load(control, S.MUTED)) return;
+  const source = new Int16Array(memory.buffer, at, count * 2);
+  let write = Atomics.load(counters, 0);
+  const room = S.RING - ((write - Atomics.load(counters, 1)) | 0);
+  // with no one listening the ring stays full, and what does not fit is dropped
+  for (let i = 0; i < Math.min(count, room - 1); i++, write++) {
+    const to = (write % S.RING) * 2;
+    samples[to] = source[i * 2] / 32768;
+    samples[to + 1] = source[i * 2 + 1] / 32768;
+  }
+  Atomics.store(counters, 0, write);
+}
+
+// Stores what the game wrote once it stops writing for a moment, all at once.
+let quietFrames = 0, storing = Promise.resolve();
+function keep(now = false) {
+  if (!files.changed.size) { quietFrames = 0; return storing; }
+  if (!now && ++quietFrames < 20) return storing;
+  quietFrames = 0;
+  const changes = [];
+  for (const path of files.changed) {
+    if (!path.startsWith('data/user/') || path.endsWith('/')) continue;
+    const node = files.files.get(path);
+    changes.push([path, node ? node.bytes() : null]);
+  }
+  files.changed.clear();
+  if (changes.length) {
+    storing = storing.then(() => storage.writeAll(changes)).then(
+      () => postMessage({ kind: 'saved', paths: changes.map(([path]) => path) }),
+      (error) => postMessage({ kind: 'failed', error: `La sauvegarde n'a pas pu être gardée : ${error}` }),
+    );
+  }
+  return storing;
+}
+
+const channel = new MessageChannel();
+let resume = null;
+channel.port1.onmessage = () => { const next = resume; resume = null; next(); };
+const breathe = () => new Promise((done) => { resume = done; channel.port2.postMessage(0); });
+
+async function loop() {
+  let due = performance.now(), frames = 0, busy = 0, drawing = 0, slowest = 0, since = due, shown = 0, gpuTime = 0;
+  while (running) {
+    if (Atomics.load(control, S.PAUSED) || keyboardOpen) {
+      await keep(true);
+      await new Promise((done) => setTimeout(done, 50));
+      due = since = performance.now();
+      frames = busy = drawing = slowest = shown = 0;
+      continue;
+    }
+    const speed = Atomics.load(control, S.SPEED) || 1; // -1 runs with no limit
+    const x = Atomics.load(control, S.CIRCLE_X) / 1000, y = Atomics.load(control, S.CIRCLE_Y) / 1000;
+    game.set_input(Atomics.load(control, S.BUTTONS), x, y, Atomics.load(control, S.TOUCH_X), Atomics.load(control, S.TOUCH_Y));
+    const started = performance.now();
+    const outcome = game.frame();
+    const ran = performance.now();
+    if (outcome) {
+      running = false;
+      game.status();
+      await keep(true);
+      postMessage({ kind: 'stopped', outcome, status: text() });
+      return;
+    }
+    if (speed === 1) play();
+    frames++;
+    busy += ran - started;
+    slowest = Math.max(slowest, ran - started);
+    due += speed > 0 ? FRAME / speed : 0;
+    // a picture is skipped when late, but one out of four always goes up
+    const late = speed < 0 ? frames % 4 !== 0 : ran > due + FRAME && frames % 4 !== 0;
+    if (!late) { draw(); shown++; }
+    if (gpu) game.end_drawing();
+    drawing += performance.now() - ran;
+    if (game.keyboard()) {
+      keyboardOpen = true;
+      postMessage({ kind: 'keyboard', request: JSON.parse(text()) });
+    }
+    keep();
+    const now = performance.now();
+    if (now - since >= 1000) {
+      postMessage({ kind: 'speed', fps: frames * 1000 / (now - since), shown: shown * 1000 / (now - since), busy: busy / frames, drawing: drawing / frames, ...(gpu ? gpu.counts : {}), slowest, gpu: (game.drawing_time() - gpuTime) / frames, memory: memory.buffer.byteLength });
+      frames = busy = drawing = slowest = shown = 0;
+      gpuTime = game.drawing_time();
+      since = now;
+    }
+    // far behind, the lost time is let go
+    if (speed < 0 || now > due + 100) due = now;
+    const ahead = due - now;
+    if (ahead > 6) await new Promise((done) => setTimeout(done, ahead - 5));
+    const left = due - performance.now();
+    if (left > 0) Atomics.wait(sleeper, 0, 0, left);
+    await breathe();
+  }
+}
+
+onmessage = async ({ data }) => {
+  try {
+    if (data.kind === 'start') await start(data);
+    else if (data.kind === 'keyboard') {
+      give(data.text);
+      if (game.answer_keyboard(data.button)) { keyboardOpen = false; postMessage({ kind: 'keyboard-done' }); }
+      else postMessage({ kind: 'keyboard-refused' });
+    } else if (data.kind === 'wear') { if (running) await wear(data.name); }
+    else if (data.kind === 'keep') { if (files) await keep(true); postMessage({ kind: 'kept' }); }
+    else if (data.kind === 'status') { game.status(); postMessage({ kind: 'status', text: text() }); }
+  } catch (error) {
+    running = false;
+    postMessage({ kind: 'failed', error: String(error.message || error), stack: error.stack });
+  }
+};

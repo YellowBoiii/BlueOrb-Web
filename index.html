@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="BlueOrb dans le navigateur : jouez avec votre propre copie du jeu.">
+<meta name="theme-color" content="#12151c">
+<title>BlueOrb</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main id="home">
+  <header>
+    <img src="icon.svg" alt="" width="44" height="44">
+    <h1>BlueOrb</h1>
+  </header>
+  <p class="lead">Jouez à Rubis Oméga ou Saphir Alpha dans cette page.</p>
+
+  <section id="start">
+    <p class="own"><strong>Apportez votre propre copie du jeu.</strong> Le fichier reste sur votre appareil : rien n'est envoyé, ni le jeu, ni vos sauvegardes, ni vos skins.</p>
+    <button id="again" class="main" hidden></button>
+    <button id="pick" class="main">Choisir le fichier du jeu</button>
+    <input type="file" id="rom" hidden>
+    <p class="hint">Fichier .3ds, .cci ou .cxi déchiffré.</p>
+    <p id="problem" class="problem" role="alert" hidden></p>
+  </section>
+
+  <div id="panels"></div>
+</main>
+
+<div id="play" hidden>
+  <nav id="bar">
+    <button id="menu" aria-expanded="false">Menu</button>
+    <button id="pause">Pause</button>
+    <button id="mute">Couper le son</button>
+    <button id="fast" aria-pressed="false">Vitesse ×2</button>
+    <button id="layout">Écrans</button>
+    <button id="full">Plein écran</button>
+    <output id="speed"></output>
+  </nav>
+  <div id="stage">
+    <div id="screens">
+      <div class="screen" id="upper"><canvas id="top" width="400" height="240"></canvas></div>
+      <div class="screen" id="lower"><canvas id="bottom" width="400" height="240"></canvas></div>
+    </div>
+    <p id="wait" role="status">Chargement…</p>
+  </div>
+  <div id="pad" aria-hidden="true">
+    <div class="shoulder"><button data-key="l">L</button><button data-key="r">R</button></div>
+    <div id="stick"><i></i></div>
+    <div id="faces"><button data-key="x">X</button><button data-key="y">Y</button><button data-key="a">A</button><button data-key="b">B</button></div>
+    <div class="middle"><button data-key="select">Select</button><button data-key="start">Start</button></div>
+  </div>
+</div>
+
+<dialog id="drawer"><div id="drawer-panels"></div><form method="dialog"><button class="main">Reprendre</button></form></dialog>
+
+<dialog id="keyboard">
+  <form id="keyboard-form">
+    <label id="keyboard-hint" for="keyboard-text"></label>
+    <input id="keyboard-text" autocomplete="off" spellcheck="false">
+    <p id="keyboard-problem" class="problem" role="alert" hidden>Le jeu refuse ce texte.</p>
+    <div id="keyboard-buttons"></div>
+  </form>
+</dialog>
+
+<template id="panels-template">
+  <section class="panel">
+    <h2>Sauvegardes</h2>
+    <ul id="saves" class="list"></ul>
+    <p class="hint">Gardées dans ce navigateur. Exportez-les de temps en temps : effacer les données du site les efface aussi. Le fichier s'appelle <code>main</code>, comme sur console et dans BlueOrb pour PC.</p>
+    <input type="file" id="save-file" hidden>
+  </section>
+  <section class="panel">
+    <h2>Skins</h2>
+    <ul id="skins" class="list"></ul>
+    <button id="skin-add">Importer un skin (.glb)</button>
+    <input type="file" id="skin-file" accept=".glb,model/gltf-binary" multiple hidden>
+    <p class="hint">Les mêmes fichiers que BlueOrb pour PC : un personnage humanoïde, 64 Mo au plus. Le skin remplace votre personnage sur la carte.</p>
+    <p id="skin-problem" class="problem" role="alert" hidden></p>
+  </section>
+  <section class="panel">
+    <h2>Réglages</h2>
+    <label>Netteté <select id="set-scale"><option value="0">Automatique</option><option value="1">×1 (console)</option><option value="2">×2</option><option value="3">×3</option><option value="4">×4</option></select></label>
+    <label>Disposition <select id="set-layout"><option value="auto">Automatique</option><option value="stack">L'un sur l'autre</option><option value="side">Côte à côte</option><option value="big">Grand écran du haut</option></select></label>
+    <label>Langue de la console <select id="set-language"><option value="2">Français</option><option value="1">Anglais</option><option value="3">Allemand</option><option value="5">Espagnol</option><option value="4">Italien</option><option value="0">Japonais</option><option value="7">Coréen</option></select></label>
+    <label>Boutons tactiles <select id="set-pad"><option value="auto">Automatique</option><option value="on">Toujours</option><option value="off">Jamais</option></select></label>
+    <label>Volume <input type="range" id="set-volume" min="0" max="100"></label>
+    <p class="hint">Netteté et langue : au prochain démarrage du jeu.</p>
+  </section>
+  <section class="panel">
+    <h2>Commandes</h2>
+    <ul id="keys" class="keys"></ul>
+    <button id="keys-reset">Touches d'origine</button>
+    <p class="hint">Cliquez sur une touche pour la changer. Une manette branchée marche aussi. L'écran du bas se touche à la souris ou au doigt.</p>
+  </section>
+</template>
+<noscript>Cette page a besoin de JavaScript.</noscript>
+</body>
+</html>
