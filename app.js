@@ -14,7 +14,7 @@ const FORMAT = Uint8Array.of(0, 0, 4, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0);
 $('panels').append($('panels-template').content);
 
 // settings
-const defaults = { scale: 0, layout: 'auto', language: 2, pad: 'auto', volume: 80, skin: '', muted: false, keys: {}, nick: '', together: true, follow: false, keepGame: matchMedia('(pointer: coarse)').matches, mover: 'stick', size: '1', buzz: 'on' };
+const defaults = { scale: 0, layout: 'auto', language: 2, pad: 'auto', volume: 80, skin: '', muted: false, keys: {}, nick: '', together: true, follow: false, keepGame: matchMedia('(pointer: coarse)').matches, mover: 'stick', tall: 'big', wide: 'beside', glass: '0.55', size: '1', buzz: 'on' };
 let settings = defaults;
 try { settings = { ...defaults, ...JSON.parse(localStorage.getItem('blueorb') || '{}') }; } catch { /* a broken setting is a default one */ }
 const keep = () => { try { localStorage.setItem('blueorb', JSON.stringify(settings)); } catch { /* private window */ } };
@@ -68,7 +68,7 @@ function missing() {
 function explain(error) {
   if (/encrypt/i.test(error)) return 'Cette copie du jeu est chiffrée. Il faut un fichier déchiffré (« decrypted »), comme pour BlueOrb sur PC.';
   if (/unrecognized ROM|bad magic|no executable|past end|BLZ|RomFS|too small/i.test(error)) return `Ce fichier n'est pas un jeu 3DS lisible, ou il est abîmé. (${error})`;
-  if (/memory|mémoire|RangeError/i.test(error)) return `Il n'y a pas assez de mémoire libre. Fermez des onglets et réessayez. (${error})`;
+  if (/memory|mémoire|RangeError/i.test(error)) return `Il n'y a pas assez de mémoire libre. Fermez les autres applications et onglets, puis rouvrez BlueOrb. Mettez aussi la netteté sur ×1 dans les réglages. (${error})`;
   return error;
 }
 
@@ -259,10 +259,13 @@ $('fast').onclick = () => {
 $('menu').onclick = () => { hold('menu', true); $('drawer').showModal(); };
 $('drawer').addEventListener('close', () => hold('menu', false));
 $('full').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {}));
+const TALL = ['big', 'stack', 'one'], WIDE = ['beside', 'full', 'alone', 'both'];
 const LAYOUTS = ['auto', 'stack', 'side', 'big', 'one'];
 $('layout').onclick = () => {
-  settings.layout = LAYOUTS[(LAYOUTS.indexOf(settings.layout) + 1) % LAYOUTS.length];
-  $('set-layout').value = settings.layout;
+  const wide = $('play').classList.contains('wide');
+  const [name, all] = wide ? ['wide', WIDE] : $('play').classList.contains('touch') ? ['tall', TALL] : ['layout', LAYOUTS];
+  settings[name] = all[(all.indexOf(settings[name]) + 1) % all.length];
+  $(`set-${name}`).value = settings[name];
   keep();
   fit();
 };
@@ -289,28 +292,38 @@ function fit() {
   $('play').style.setProperty('--u', `${Math.min(1, wide ? box.height / 360 : Math.min(box.width / 360, box.height / 700)) * settings.size}px`);
   $('pad').classList.toggle('cross', settings.mover === 'cross');
   $('mover').textContent = settings.mover === 'cross' ? 'Stick' : 'Croix';
+  const over = wide && settings.wide !== 'beside';
+  $('play').classList.toggle('over', over);
+  $('play').style.setProperty('--glass', over ? settings.glass : 1);
   const { clientWidth: w, clientHeight: h } = $('stage');
   const stack = Math.min(w / 400, h / 480), side = Math.min(w / 720, h / 240);
   let layout = settings.layout;
   // a phone on its side has no room for both: one fills the middle, the other waits in the corner
-  if (wide) layout = 'one';
-  else if (layout === 'auto') layout = side > stack ? 'side' : touch && stack * 400 < w * 0.66 ? 'one' : 'stack';
+  if (wide) layout = settings.wide === 'both' ? 'side' : 'one';
+  else if (touch) layout = settings.tall;
+  else if (layout === 'auto') layout = side > stack ? 'side' : 'stack';
   const back = front === 'upper' ? 'lower' : 'upper', wides = { upper: 400, lower: 320 };
   const sizes = { upper: layout === 'big' ? Math.min(w / 560, h / 240) : layout === 'side' ? side : stack };
   sizes.lower = layout === 'big' ? sizes.upper / 2 : sizes.upper;
+  if (touch && !wide && layout === 'big') {
+    // the upper one as wide as the phone, the lower one with what is left, never too small to touch
+    sizes.upper = Math.min(w / 400, h * 0.64 / 240);
+    sizes.lower = Math.min(w / 320, (h - 240 * sizes.upper) / 240);
+  }
   if (layout === 'one') {
     const column = $('faces').offsetWidth + 16, mini = wide ? column - 16 : Math.max(96, w * 0.3);
-    sizes[front] = wide ? Math.min((w - 2 * column) / wides[front], h / 240) : Math.min(w / wides[front], h / 240);
+    sizes[front] = wide && !over ? Math.min((w - 2 * column) / wides[front], h / 240) : Math.min(w / wides[front], h / 240);
     sizes[back] = Math.min(mini / wides[back], wide ? h * 0.27 / 240 : h * 0.4 / 240);
   }
   scaleShown = sizes.upper;
   if (layout === 'one') scaleShown = Math.max(sizes.upper, sizes.lower);
   $('play').classList.toggle('one', layout === 'one');
   $('swap').textContent = front === 'upper' ? 'Écran bas' : 'Écran haut';
-  $('screens').classList.toggle('row', layout === 'side' || layout === 'big');
+  $('screens').classList.toggle('row', layout === 'side' || (layout === 'big' && !touch));
   for (const slot of ['upper', 'lower']) {
     const width = wides[slot], s = sizes[slot];
     $(slot).classList.toggle('mini', layout === 'one' && slot === back);
+    $(slot).classList.toggle('away', wide && settings.wide === 'alone' && slot === back);
     $(slot).style.width = `${Math.floor(width * s)}px`;
     $(slot).style.height = `${Math.floor(240 * s)}px`;
     // the lower one's picture is as wide as the upper one's, what is past its own width stays out of the box
@@ -598,7 +611,7 @@ function check(data) {
 }
 
 // settings and keys
-for (const [id, name] of [['set-scale', 'scale'], ['set-layout', 'layout'], ['set-language', 'language'], ['set-pad', 'pad'], ['set-volume', 'volume'], ['set-size', 'size'], ['set-buzz', 'buzz']]) {
+for (const [id, name] of [['set-scale', 'scale'], ['set-layout', 'layout'], ['set-language', 'language'], ['set-pad', 'pad'], ['set-volume', 'volume'], ['set-size', 'size'], ['set-tall', 'tall'], ['set-wide', 'wide'], ['set-glass', 'glass'], ['set-buzz', 'buzz']]) {
   $(id).value = settings[name];
   $(id).oninput = () => { settings[name] = $(id).value; keep(); fit(); setVolume(); };
 }

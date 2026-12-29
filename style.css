@@ -99,6 +99,12 @@ select, input:not([type=range]) { min-height: 40px; padding: .3rem .6rem; border
 #play.wide #pad [data-key=select] { left: calc(var(--u) * 6); } #play.wide #pad [data-key=start] { left: calc(var(--u) * 84); }
 #play.wide #pad [data-key=select], #play.wide #pad [data-key=start] { width: calc(var(--u) * 70); }
 #play.wide #mover { left: calc(var(--u) * 45); top: auto; bottom: calc(var(--u) * 42); height: calc(var(--u) * 30); }
+/* the picture under the controls */
+#play.over #pad button, #play.over #stick, #play.over #cross { opacity: var(--glass); }
+#play.over #pad button.down { opacity: 1; }
+#play .away { display: none; }
+@media (pointer: coarse) { .desk { display: none !important; } }
+@media not (pointer: coarse) { .phone { display: none !important; } }
 html.playing, html.playing body { overflow: hidden; overscroll-behavior: none; background: #000; }
 .check { display: flex; align-items: flex-start; gap: .6rem; margin: .9rem 0 0; font-size: .92rem; }
 .check input { flex: none; min-height: 0; width: 1.35rem; height: 1.35rem; margin: 0; accent-color: var(--blue); }

@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="BlueOrb">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <link rel="apple-touch-icon" href="icon-180.png">
 <title>BlueOrb</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -144,7 +144,10 @@
   <section class="panel">
     <h2>Réglages</h2>
     <label>Netteté <select id="set-scale"><option value="0">Automatique</option><option value="1">×1 (console)</option><option value="2">×2</option><option value="3">×3</option><option value="4">×4</option></select></label>
-    <label>Disposition <select id="set-layout"><option value="auto">Automatique</option><option value="stack">L'un sur l'autre</option><option value="side">Côte à côte</option><option value="big">Grand écran du haut</option><option value="one">Un grand, un petit</option></select></label>
+    <label class="phone">Téléphone debout <select id="set-tall"><option value="big">Grand écran du haut</option><option value="stack">Deux écrans égaux</option><option value="one">Un grand, un petit</option></select></label>
+    <label class="phone">Téléphone couché <select id="set-wide"><option value="beside">Boutons à côté</option><option value="full">Plein écran, petit écran dans le coin</option><option value="alone">Plein écran, un seul écran</option><option value="both">Les deux écrans côte à côte</option></select></label>
+    <label class="phone">Boutons sur l'image <select id="set-glass"><option value="0.3">Très discrets</option><option value="0.55">Transparents</option><option value="0.85">Bien visibles</option></select></label>
+    <label class="desk">Disposition <select id="set-layout"><option value="auto">Automatique</option><option value="stack">L'un sur l'autre</option><option value="side">Côte à côte</option><option value="big">Grand écran du haut</option><option value="one">Un grand, un petit</option></select></label>
     <label>Langue de la console <select id="set-language"><option value="2">Français</option><option value="1">Anglais</option><option value="3">Allemand</option><option value="5">Espagnol</option><option value="4">Italien</option><option value="0">Japonais</option><option value="7">Coréen</option></select></label>
     <label>Boutons tactiles <select id="set-pad"><option value="auto">Automatique</option><option value="on">Toujours</option><option value="off">Jamais</option></select></label>
     <label>Taille des boutons <select id="set-size"><option value="0.88">Petits</option><option value="1">Normaux</option><option value="1.14">Grands</option></select></label>
